@@ -5,7 +5,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.preprocessing import MinMaxScaler
-
+PANEL_AREA = 0.7
+MIN_IRR_FOR_PCE = 300.0
 MODULE_CONFIG = {
     'P_solon_1':      {'install_date': '2024-07-26', 'rated_wp': 250, 'family': 'solon'},
     'P_solon_2':      {'install_date': '2024-07-26', 'rated_wp': 250, 'family': 'solon'},
@@ -46,11 +47,11 @@ class FeatureEnggPipeline:
                             "bad_day_solon_1", "bad_day_solon_2", "bad_day_solon_3","bad_day_solon_5", "bad_day_solon_6", "bad_day_solon_7",
                             "bad_day_perovskite_1", "bad_day_perovskite_2",
                             ]
-        self.env_cols = ["temp_C", "humidity", "precip_mm", "precip_indicator", "cloud_cover",]
+        self.env_cols = ["temp_K", "humidity",  "precip_mm", "precip_indicator", "cloud_cover",
+                         "temp_humidity_interaction",]
         self.engineered_cyclical = ["hour_sin", "hour_cos", "month_sin", "month_cos", "doy_sin", "doy_cos", "weekday_sin", "weekday_cos",]
-        self.target_cols = ["P_sanyo_2", "P_sanyo_3", "P_sanyo_4", "P_sanyo_5",
-                            "P_solon_1", "P_solon_2", "P_solon_3", "P_solon_5", "P_solon_6", "P_solon_7",
-                            "P_perovskite_1", "P_perovskite_2",
+        self.target_cols = ["P_perovskite_1",
+                            "P_perovskite_2",
                             ]
 
         #populated by add_age_features()
@@ -144,9 +145,77 @@ class FeatureEnggPipeline:
         total_weeks = df["week_of_dataset"].max()
         df["week_of_dataset_sin"] = np.sin(2 * np.pi * df["week_of_dataset"] / total_weeks)
         df["week_of_dataset_cos"] = np.cos(2 * np.pi * df["week_of_dataset"] / total_weeks)
+        #df["is_night"] = ((df.index.hour < 4) | (df.index.hour >= 22)).astype(int)
+        return df
+
+
+    def add_environment_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Convert ambient temperature from Celsius to Kelvin.
+
+        The temperature-humidity interaction is created later,
+        after temperature and humidity have both been mapped to [0, 1].
+        """
+        print("\nAdding continuous environmental features.")
+
+        df = df.copy()
+
+        if "temp_C" not in df.columns:
+            raise ValueError(
+                "Cannot create temp_K because column 'temp_C' is missing."
+            )
+
+        if "humidity" not in df.columns:
+            raise ValueError(
+                "Cannot create environmental interaction because "
+                "column 'humidity' is missing."
+            )
+        df["temp_humidity_interaction"] = 0.0
+        df["temp_K"] = df["temp_C"].astype(float) + 273.15
+
+        print(
+            f"Temperature range: "
+            f"{df['temp_K'].min():.2f} K to "
+            f"{df['temp_K'].max():.2f} K"
+        )
+
 
         return df
 
+    def add_pce_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Calculate PCE for perovskite modules.
+
+        PCE = P / (Irr * Area) * 100
+        """
+        df = df.copy()
+
+        pce_targets = {
+            "P_perovskite_1": "PCE_perovskite_1",
+            "P_perovskite_2": "PCE_perovskite_2",
+        }
+
+        for power_col, pce_col in pce_targets.items():
+            if power_col in df.columns and "Irr" in df.columns:
+                valid = (
+                        df[power_col].notna()
+                        & df["Irr"].notna()
+                        & (df["Irr"] >= MIN_IRR_FOR_PCE)
+                        & (df[power_col] > 0)
+                )
+
+                df[pce_col] = np.nan
+                df.loc[valid, pce_col] = (
+                        df.loc[valid, power_col]
+                        / (df.loc[valid, "Irr"] * PANEL_AREA)
+                        * 100
+                )
+
+                print(f"Created {pce_col}: {df[pce_col].notna().sum()} valid values")
+            else:
+                print(f"Skipping {pce_col}: missing {power_col} or Irr")
+
+        return df
     def _get_target_families(self, module_config: dict) -> dict[str, list[str]]:
         """
         Map each family to its list of target modules. Only includes targets that are in self.target_cols.
@@ -434,7 +503,14 @@ class FeatureEnggPipeline:
         engineered_cyclical and target_cols are handled separately
         (cyclical left unscaled; each target gets its own MinMaxScaler).
         """
-        not_to_scale   = set(engineered_cyclical + target_cols)
+        derived_features = {"temp_humidity_interaction"}
+
+        not_to_scale = set(
+            engineered_cyclical
+            + target_cols
+            + list(derived_features)
+        )
+        #not_to_scale   = set(engineered_cyclical + target_cols)
         feature_cols   = [
             c for c in list(dict.fromkeys(sensor_cols + env_cols + age_cols))
             if c not in not_to_scale
@@ -462,6 +538,25 @@ class FeatureEnggPipeline:
             feature_scalers[col] = sc
             print(f"  MinMax {col:45s}: "
                   f"[{sc.data_min_[0]:.4f}, {sc.data_max_[0]:.4f}]")
+        if "temp_K" in feature_scalers:
+            temp_scaler = feature_scalers["temp_K"]
+
+            temp_min_k = float(temp_scaler.data_min_[0])
+            temp_max_k = float(temp_scaler.data_max_[0])
+
+            print("\nTemperature mapping learned from training data:")
+            print(f"  0 -> {temp_min_k:.2f} K ({temp_min_k - 273.15:.2f} °C)")
+            print(f"  1 -> {temp_max_k:.2f} K ({temp_max_k - 273.15:.2f} °C)")
+
+        if "humidity" in feature_scalers:
+            humidity_scaler = feature_scalers["humidity"]
+
+            humidity_min = float(humidity_scaler.data_min_[0])
+            humidity_max = float(humidity_scaler.data_max_[0])
+
+            print("\nHumidity mapping learned from training data:")
+            print(f"  0 -> {humidity_min:.2f}% RH")
+            print(f"  1 -> {humidity_max:.2f}% RH")
 
         target_scalers: dict[str, MinMaxScaler] = {}
         for tc in target_cols:
@@ -486,7 +581,27 @@ class FeatureEnggPipeline:
                 vals = out[[col]].astype(float)
                 mask = vals.notna().values.ravel()
                 if mask.any():
-                    out.loc[vals.index[mask], col] = sc.transform(vals[mask]).flatten()
+                    transformed = sc.transform(vals[mask]).flatten()
+
+                    # Validation/test observations can fall outside
+                    # the observed training range.
+                    transformed = np.clip(transformed, 0.0, 1.0)
+                    out.loc[vals.index[mask], col] = transformed
+                if "temp_K" not in out.columns:
+                    raise ValueError(
+                        "Cannot create interaction: scaled temp_K is missing."
+                    )
+
+                if "humidity" not in out.columns:
+                    raise ValueError(
+                        "Cannot create interaction: scaled humidity is missing."
+                    )
+
+                out["temp_humidity_interaction"] = (
+                        out["temp_K"].astype(float)
+                        * out["humidity"].astype(float)
+                 )
+
             for tc, sc in target_scalers.items():
                 if tc not in out.columns:
                     continue
@@ -507,6 +622,16 @@ class FeatureEnggPipeline:
             "target_list":        list(target_scalers.keys()),
             "age_cols":           age_cols,
             "engineered_cyclical": engineered_cyclical,
+            "environment_mapping": {
+                "temperature_source": "temp_C",
+                "temperature_physical_unit": "K",
+                "temperature_model_column": "temp_K",
+                "humidity_model_column": "humidity",
+                "interaction_column": "temp_humidity_interaction",
+                "interaction_definition": (
+                    "scaled_temp_K * scaled_humidity"
+                ),
+          },
         }
         with open(scaler_file,   "wb") as f: pickle.dump(scaler_payload, f)
         with open(p_scaler_file, "wb") as f: pickle.dump(target_scalers, f)
@@ -552,6 +677,10 @@ class FeatureEnggPipeline:
         df = self.load_input_csv(input_csv)
         df = self.add_time_features(df)
         df = self.add_age_features(df, MODULE_CONFIG)
+        df = self.add_environment_features(df)
+        #df = self.add_rolling_features(df)
+        #df = self.add_exposure_features(df)
+        df = self.add_pce_features(df)
 
         for group, cols in [
             ("sensor_cols",         self.sensor_cols),

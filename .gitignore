@@ -207,3 +207,51 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Master Thesis - Project-specific exclusions
+
+# IDE settings
+.idea/
+.vscode/
+
+# Credentials
+.env.*
+!.env.example
+
+# Measurement and weather data
+/data/
+/tmp_dwd/
+
+# LSTM training runs
+/lstm_run_*/
+/lstm_results/
+
+# Generated analysis outputs
+/daily_power_plots/
+/daily_power_plots_valid/
+/daily_power_with_reference/
+/evaluation_figures/
+/peak_tail_extended/
+
+# Generated data files
+*.csv
+*.parquet
+*.pkl
+*.npy
+*.npz
+
+# Model checkpoints
+*.pt
+*.pth
+*.ckpt
+
+# Generated figures
+*.png
+*.pdf
+*.jpg
+*.jpeg
+*.svg
+
+# Temporary files
+*.tmp
+

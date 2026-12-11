@@ -1,5 +1,3 @@
-#Version: 2.0
-# Handles more than one output 
 from pathlib import Path
 import pickle
 import numpy as np
@@ -1143,7 +1141,7 @@ def run_lstm_training_multi_output(
     output_dir: str = None,
     target_cols: List[str] = None,
     window: int = 48,
-    horizon: int = 12,
+    horizon: int = 36,
     batch_size: int = 36,
     epochs: int = 200,
     lr: float = 0.0001,

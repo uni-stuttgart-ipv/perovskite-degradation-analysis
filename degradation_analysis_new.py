@@ -14,15 +14,15 @@ from sklearn.metrics import r2_score
 
 warnings.filterwarnings("ignore")
 
-PANEL_AREA = 1.44 # active panel area in m*m  (psc: 0.7 | solon: 1.44 | sanyo: 1.125)
+PANEL_AREA = 0.7 # active panel area in m*m  (psc: 0.7 | solon: 1.44 | sanyo: 1.125)
 DAY_START_HOUR = 4 
 DAY_END_HOUR = 22
 MIN_IRR_FOR_PCE = 300.0 
 MIN_POWER_FOR_PCE = 20 
 FREQ = "10min" # expected time series frequency
 
-TEMP_COL = "temp_C" # temperature column to use: "temp_C" (ambient) or "panel_temp"
-TEMP_LABEL = "Ambient Temperature (°C)" if TEMP_COL == "temp_C" else "Panel Temp (°C)"
+TEMP_COL = "temp_K" # temperature column to use: "temp_C" (ambient) or "panel_temp"
+TEMP_LABEL = "Ambient Temperature (K)"
 
 def filter_daylight_hours(df: pd.DataFrame) -> pd.DataFrame:
     """
@@ -155,6 +155,9 @@ def build_aligned_df(
     # Attach inverse-transformed feature columns
     for col, series in feat_real.items():
         df[col] = series.reindex(df.index)
+    # Create Celsius version for analysis and plotting
+    if "temp_K" in df.columns:
+        df["temp_C"] = df["temp_K"] - 273.15
 
     if "_split" in df_scaled.columns:
         df["_split"] = df_scaled["_split"].reindex(df.index)
@@ -169,18 +172,18 @@ def build_aligned_df(
     df = filter_daylight_hours(df)
 
     # Drop rows where irradiance or ambient temperature is missing or zero
-    df = df[df["Irr"].notna() & df["temp_C"].notna() & (df["Irr"] > 0)].copy()
+    df = df[df["Irr"].notna() & df["temp_K"].notna() & (df["Irr"] > 0)].copy()
     return df
 
 def _resolve_temp_col(df: pd.DataFrame) -> tuple[str, str]:
     if TEMP_COL == "panel_temp":
         if "panel_temp" in df.columns and df["panel_temp"].notna().sum() > len(df) * 0.1:
-            return "panel_temp", "Panel Temp (°C)"
+            return "panel_temp", "Panel Temp (K)"
         else:
             print("WARNING: TEMP_COL='panel_temp' but column is missing or "
-                  "mostly NaN, falling back to 'temp_C'.")
-            return "temp_C", "Ambient Temp (°C)"
-    return "temp_C", "Ambient Temp (°C)"
+                  "mostly NaN, falling back to 'temp_K'.")
+            return "temp_K", "Ambient Temp (K)"
+    return "temp_K", "Ambient Temp (K)"
 
 def calculate_pce(df: pd.DataFrame) -> pd.DataFrame:
     """
@@ -1166,7 +1169,7 @@ class DegradationAnalyzer:
         self.feature_scaler_path = Path(feature_scaler_path)
         self.bad_days_list = bad_days_list or []
         self.ref_percentile = ref_percentile
-        self.output_dir = (Path(output_dir) if output_dir else Path("pce_analysis_output"))
+        self.output_dir = (Path(output_dir) if output_dir else Path("pce_analysis_output_area_0.7"))
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._load()
 
@@ -1330,16 +1333,23 @@ class DegradationAnalyzer:
             print("\nPlotting monthly loss bars.")
             plot_monthly_loss_bars(self.daily_df, self.df, self.output_dir, target=target)
 
-            self.daily_df.to_csv(self.output_dir / "daily_degradation.csv")
-            print("Saved: daily_degradation.csv")
+            self.daily_df.to_csv(self.output_dir / "daily_degradation_0.7.csv")
+            print("Saved: daily_degradation_0.7.csv")
 
-        self.df.to_parquet(self.output_dir / "aligned_df.parquet")
-        print("Saved: aligned_df.parquet")
+        self.df.to_parquet(self.output_dir / "aligned_df_0.7.parquet")
+        print("Saved: aligned_df_0.7.parquet")
+
+        self.df.reset_index().to_csv(
+            self.output_dir / "aligned_df_0.7.csv",
+            index=False
+        )
+        print("Saved: aligned_df_0.7.csv")
 
         print(f"\n{'-'*100}")
         print(f"Analysis complete. Results saved to: {self.output_dir}")
 
 def main():
+    """
     BASE_PATH = "path/to/lstm_run_folder"
     bad_days = []
     analyzer = DegradationAnalyzer(
@@ -1355,6 +1365,89 @@ def main():
         ref_percentile=95,
     )
     analyzer.run()
+    """
+"""lastest run
+from pathlib import Path
+
+def main():
+   # PROJECT_DIR = Path(r"C:\Madhuvanti\DA")
+
+    # Find newest completed LSTM run
+    valid_runs = []
+
+    for run_dir in PROJECT_DIR.glob("lstm_run_*"):
+        model_info = run_dir / "lstm_results" / "model_info_multi.pkl"
+        model_files = list((run_dir / "lstm_results").glob("*_model_multi.pt"))
+
+        if model_info.exists() and model_files:
+            valid_runs.append(run_dir)
+
+    if not valid_runs:
+        raise FileNotFoundError("No completed lstm_run_* folder found.")
+
+    BASE_PATH = max(valid_runs, key=lambda p: p.stat().st_mtime)
+
+    model_files = list((BASE_PATH / "lstm_results").glob("*_model_multi.pt"))
+    MODEL_PATH = max(model_files, key=lambda p: p.stat().st_mtime)
+
+    print(f"\nUsing run folder: {BASE_PATH}")
+    print(f"Using model file: {MODEL_PATH.name}")
+
+    bad_days = []
+
+    analyzer = DegradationAnalyzer(
+        model_path=MODEL_PATH,
+        model_info_path=BASE_PATH / "lstm_results" / "model_info_multi.pkl",
+        train_data_path=BASE_PATH / "training_data" / "train_scaled.parquet",
+        test_data_path=BASE_PATH / "training_data" / "test_scaled.parquet",
+        target_scaler_path=BASE_PATH / "training_data" / "p_scalers.pkl",
+        feature_scaler_path=BASE_PATH / "training_data" / "scalers.pkl",
+        panel_temp_path=BASE_PATH / "merged_pv_dwd_step.csv",
+        bad_days_list=bad_days,
+        output_dir=BASE_PATH / "lstm_results" / "pce_analysis_output_area_0.7",
+        ref_percentile=95,
+    )
+
+    analyzer.run()
+
+"""
+from pathlib import Path
+
+def main():
+    PROJECT_DIR = Path(r"C:\Users\Madhuvanti\DA")
+
+    RUN_NAME = "lstm_run_2026_07_25_193610_150_epo_T_H_TH"   # replace with your 150-epoch run folder
+    BASE_PATH = PROJECT_DIR / RUN_NAME
+
+    model_files = list((BASE_PATH / "lstm_results").glob("*_model_multi.pt"))
+
+    if not model_files:
+        raise FileNotFoundError(
+            f"No *_model_multi.pt found in {BASE_PATH / 'lstm_results'}"
+        )
+
+    MODEL_PATH = max(model_files, key=lambda p: p.stat().st_mtime)
+
+    print(f"\nUsing run folder: {BASE_PATH}")
+    print(f"Using model file: {MODEL_PATH.name}")
+
+    bad_days = []
+
+    analyzer = DegradationAnalyzer(
+        model_path=MODEL_PATH,
+        model_info_path=BASE_PATH / "lstm_results" / "model_info_multi.pkl",
+        train_data_path=BASE_PATH / "training_data" / "train_scaled.parquet",
+        test_data_path=BASE_PATH / "training_data" / "test_scaled.parquet",
+        target_scaler_path=BASE_PATH / "training_data" / "p_scalers.pkl",
+        feature_scaler_path=BASE_PATH / "training_data" / "scalers.pkl",
+        panel_temp_path=BASE_PATH / "merged_pv_dwd_step.csv",
+        bad_days_list=bad_days,
+        output_dir=BASE_PATH / "lstm_results" / "pce_analysis_output_area_0.7",
+        ref_percentile=95,
+    )
+
+    analyzer.run()
+
 
 if __name__ == "__main__":
     main()

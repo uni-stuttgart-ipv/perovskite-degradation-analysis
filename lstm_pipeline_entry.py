@@ -229,7 +229,9 @@ if __name__ == "__main__":
     
     output_csv = os.path.join(run_folder, f"data_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
     
-    df_pv = get_pv_data(start_date, end_date, output_csv)
+   # df_pv = get_pv_data(start_date, end_date, output_csv)
+    df_pv = pd.read_csv(
+        r"C:\Users\Madhuvanti\forecasting-degradation-analysis\lstm_run_2026_06_18_051641\data_export_20260618_051641.csv")
     
     if not df_pv.empty:
         print(f"\nDownloaded data shape: {df_pv.shape}")
@@ -239,7 +241,7 @@ if __name__ == "__main__":
     print(f"\nSaved pv data to: {output_csv}")
 
     #download dwd weather data or use existing file
-    weather_csv = "/Users/rohansanjaykhamkar/Rohan_Khamkar/Stuttgart University/HiWi IPV/raspi_codes/weather_data_10min_cleaned.csv"
+    weather_csv = r"C:\Users\Madhuvanti\forecasting-degradation-analysis\data\weather_data.csv"
     get_dwd_data(weather_csv, start_date=start_date, end_date=end_date)
     print(f"\nWeather data ready: {weather_csv}")
 
@@ -273,12 +275,18 @@ if __name__ == "__main__":
     
     #merge pv data with dwd weather data 
     scaling_json_path = os.path.join(run_folder, "dwd_irradiance_scaling_factors.json")
-    merged_csv_path = merge_pv_dwd_data(
-        pv_csv_path=averaged_pv_path,
-        dwd_csv_path=weather_csv,
-        scaling_json_path=scaling_json_path,
-        run_folder=run_folder
+   # merged_csv_path = merge_pv_dwd_data(
+    #    pv_csv_path=averaged_pv_path,
+     #   dwd_csv_path=weather_csv,
+      #  scaling_json_path=scaling_json_path,
+       # run_folder=run_folder
+    #)
+    merged_csv_path = (
+        r"C:\Users\Madhuvanti\DA"
+        r"\lstm_run_2026_07_25_193610_150_epo_T_H_TH"
+        r"\merged_pv_dwd_step.csv"
     )
+    assert os.path.isfile(merged_csv_path)
     
     #feature engineering
     training_data_dir = os.path.join(run_folder, "training_data")
@@ -291,6 +299,24 @@ if __name__ == "__main__":
     #create_val=True, creates a separate continuous validation df; orelse val is % of train sequences.
     pipeline.process_pipeline(input_csv=merged_csv_path, create_val=False)
 
+    train_check = pd.read_parquet(
+        os.path.join(training_data_dir, "train_scaled.parquet")
+    )
+
+    feature_cols = [
+        c for c in train_check.columns
+        if c not in ["P_perovskite_1", "P_perovskite_2"]
+           and not c.startswith("bad_day")
+    ]
+
+    print("Features:", feature_cols)
+    print("Number of features:", len(feature_cols))
+
+    assert "temp_humidity_interaction"in  train_check.columns
+    assert len(feature_cols) == 16 #TH interaction included
+
+
+    
     print("\nStarting LSTM Training")
     try:
         training_results = run_lstm_training_multi_output(
@@ -305,9 +331,8 @@ if __name__ == "__main__":
             hidden_size=64,
             num_layers=4,
             dropout=0.2,
-            target_cols=["P_sanyo_2", "P_sanyo_3", "P_sanyo_4", "P_sanyo_5",
-                         "P_solon_1", "P_solon_2", "P_solon_3", "P_solon_5", "P_solon_6", "P_solon_7",
-                         "P_perovskite_1", "P_perovskite_2"
+            target_cols=["P_perovskite_1",
+                         "P_perovskite_2",
                          ],  #lst all the targets here
             use_bad_day=False,   #Include bad_day as input feature
             mask_bad_days=True, #Use bad_day column to mask loss 
